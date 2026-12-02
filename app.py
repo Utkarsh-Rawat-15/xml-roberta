@@ -38,8 +38,18 @@ def use_example(text: str) -> None:
     st.session_state.comment = text
 
 
+def decide(evidence: dict, scale: float) -> tuple[str, float, dict]:
+    """Turn raw favour/against evidence into a label at a given neutral weight."""
+    pf, pa = evidence["favour"], evidence["against"]
+    neu = max(0.0, 1.0 - max(pf, pa)) * scale
+    scores = {"in_favour": pf, "against": pa, "neutral": neu}
+    total = sum(scores.values()) or 1.0
+    scores = {k: v / total for k, v in scores.items()}
+    label = max(scores, key=scores.get)
+    return label, scores[label], scores
+
+
 def classify_many(texts: list[str]) -> list[dict]:
-    """Classify in chunks so a long CSV shows progress instead of freezing."""
     clf = get_classifier()
     results: list[dict] = []
     chunk = 32
@@ -109,7 +119,15 @@ with tab_single:
 
 with tab_csv:
     uploaded = st.file_uploader("Upload a CSV file", type=["csv"])
-    if uploaded is not None:
+
+    if uploaded is None:
+        st.info("Upload a CSV, pick the comment column, then classify.")
+    else:
+        file_key = (uploaded.name, uploaded.size)
+        if st.session_state.get("csv_key") != file_key:
+            st.session_state["csv_key"] = file_key
+            st.session_state.pop("csv_results", None)
+
         try:
             df = read_csv(uploaded.getvalue())
         except Exception as exc:
@@ -128,20 +146,48 @@ with tab_csv:
                 if not any(t.strip() for t in texts):
                     st.warning("That column is empty.")
                 else:
-                    results = classify_many(texts)
-                    st.subheader("Summary")
-                    show_summary(results)
+                    st.session_state["csv_results"] = classify_many(texts)
 
-                    st.subheader("Per comment")
-                    table = pd.DataFrame(
-                        [
-                            {
-                                "comment": r["text"],
-                                "language": r["language"],
-                                "label": r["label"],
-                                "confidence": round(r["confidence"], 3),
-                            }
-                            for r in results
-                        ]
+            results = st.session_state.get("csv_results")
+            if results:
+                scale = st.slider(
+                    "Neutral sensitivity",
+                    min_value=0.0,
+                    max_value=1.0,
+                    value=0.3,
+                    step=0.05,
+                    help="Lower = more In favour / Against. Higher = more Neutral.",
+                )
+
+                tuned = []
+                for r in results:
+                    label, conf, scores = decide(r["evidence"], scale)
+                    tuned.append({**r, "label": label, "confidence": conf, "scores": scores})
+
+                st.subheader("Summary")
+                show_summary(tuned)
+
+                if scale == 0.0 and Counter(r["label"] for r in tuned).get("against", 0) == 0:
+                    st.warning(
+                        "Even with neutral switched off, no comment reaches 'Against'. "
+                        "That means the model finds no opposition evidence in the text — "
+                        "check the 'against' column below, and check the language column "
+                        "says hi/bn (not 'other')."
                     )
-                    st.dataframe(table, use_container_width=True, hide_index=True)
+
+                st.subheader("Per comment")
+                table = pd.DataFrame(
+                    [
+                        {
+                            "comment": r["text"],
+                            "language": r["language"],
+                            "label": r["label"],
+                            "confidence": round(r["confidence"], 3),
+                            "favour": round(r["scores"]["in_favour"], 3),
+                            "against": round(r["scores"]["against"], 3),
+                            "neutral": round(r["scores"]["neutral"], 3),
+                        }
+                        for r in tuned
+                    ]
+                )
+                st.dataframe(table, use_container_width=True, hide_index=True)

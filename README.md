@@ -46,6 +46,12 @@ The model downloads automatically on first run into `./models` (~550 MB).
 .venv\Scripts\streamlit.exe run app.py
 ```
 
+The CSV tab has a **Neutral sensitivity** slider. The model computes
+favour/against evidence once; the slider only re-applies the decision, so the
+table and summary update instantly without re-running the model. Lower it if
+`Against` never appears. The per-comment table shows the raw `favour`,
+`against` and `neutral` scores, so you can see exactly what the model found.
+
 ## Python
 
 ```python

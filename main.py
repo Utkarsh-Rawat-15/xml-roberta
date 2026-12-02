@@ -141,6 +141,13 @@ class StanceClassifier:
                     "label": label,
                     "confidence": round(scores[label], 4),
                     "scores": {k: round(v, 4) for k, v in scores.items()},
+                    # Raw stance evidence before the neutral weighting. Lets a
+                    # caller re-decide at a different neutral_scale without
+                    # running the model again.
+                    "evidence": {
+                        "favour": round(float(p_fav[i]), 4),
+                        "against": round(float(p_aga[i]), 4),
+                    },
                 }
             )
         return results
