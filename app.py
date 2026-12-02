@@ -4,19 +4,20 @@ Run:
     .venv\\Scripts\\streamlit.exe run app.py
 """
 
-import json
+import io
+from collections import Counter
 
+import pandas as pd
 import streamlit as st
 
 from main import StanceClassifier
 
 st.set_page_config(page_title="Climate Stance · Hindi / Bengali", page_icon="🌍", layout="centered")
 
-LABEL_UI = {
-    "in_favour": ("✅", "In favour", st.success),
-    "against": ("❌", "Against", st.error),
-    "neutral": ("➖", "Neutral", st.info),
-}
+LABELS = ("in_favour", "against", "neutral")
+ICON = {"in_favour": "✅", "against": "❌", "neutral": "➖"}
+NAME = {"in_favour": "In favour", "against": "Against", "neutral": "Neutral"}
+RENDER = {"in_favour": st.success, "against": st.error, "neutral": st.info}
 
 EXAMPLES = {
     "Hindi · favour": "जलवायु परिवर्तन एक वास्तविक संकट है, सरकार को तुरंत कार्बन उत्सर्जन कम करना चाहिए।",
@@ -37,42 +38,110 @@ def use_example(text: str) -> None:
     st.session_state.comment = text
 
 
+def classify_many(texts: list[str]) -> list[dict]:
+    """Classify in chunks so a long CSV shows progress instead of freezing."""
+    clf = get_classifier()
+    results: list[dict] = []
+    chunk = 32
+    bar = st.progress(0.0, text="Classifying…")
+    for start in range(0, len(texts), chunk):
+        batch = texts[start : start + chunk]
+        results.extend(clf.predict_many(batch))
+        bar.progress(min(1.0, (start + len(batch)) / len(texts)))
+    bar.empty()
+    return results
+
+
+@st.cache_data
+def read_csv(data: bytes) -> pd.DataFrame:
+    for encoding in ("utf-8-sig", "utf-8", "latin-1"):
+        try:
+            return pd.read_csv(io.BytesIO(data), encoding=encoding)
+        except Exception:
+            continue
+    raise ValueError("Could not read the file as CSV.")
+
+
+def show_summary(results: list[dict]) -> None:
+    total = len(results)
+    counts = Counter(r["label"] for r in results)
+    cols = st.columns(3)
+    for col, label in zip(cols, LABELS):
+        n = counts.get(label, 0)
+        pct = 100.0 * n / total if total else 0.0
+        col.metric(f"{ICON[label]} {NAME[label]}", f"{n} ({pct:.1f}%)")
+
+
 st.title("🌍 Climate-change stance")
 st.caption("Is this Hindi or Bengali comment **in favour**, **against**, or **neutral** about climate change?")
 
-if "comment" not in st.session_state:
-    st.session_state.comment = ""
+tab_single, tab_csv = st.tabs(["Single comment", "CSV file"])
 
-st.text_area("Comment", key="comment", height=130, placeholder="यहाँ हिंदी या बांग्ला में टिप्पणी लिखें…")
+with tab_single:
+    if "comment" not in st.session_state:
+        st.session_state.comment = ""
 
-st.write("Try an example:")
-cols = st.columns(3)
-for i, (name, text) in enumerate(EXAMPLES.items()):
-    cols[i % 3].button(name, on_click=use_example, args=(text,), use_container_width=True)
+    st.text_area("Comment", key="comment", height=130, placeholder="यहाँ हिंदी या बांग्ला में टिप्पणी लिखें…")
 
-if st.button("Classify", type="primary", use_container_width=True):
-    text = st.session_state.comment.strip()
-    if not text:
-        st.warning("Write a comment first.")
-    else:
-        with st.spinner("Classifying…"):
-            result = get_classifier().predict(text)
+    st.write("Try an example:")
+    cols = st.columns(3)
+    for i, (name, text) in enumerate(EXAMPLES.items()):
+        cols[i % 3].button(name, on_click=use_example, args=(text,), use_container_width=True)
 
-        icon, name, render = LABEL_UI[result["label"]]
-        render(f"{icon} **{name}** — confidence {result['confidence']:.1%}")
-        st.caption(f"Detected language: `{result['language']}`")
+    if st.button("Classify", type="primary", use_container_width=True, key="classify_one"):
+        text = st.session_state.comment.strip()
+        if not text:
+            st.warning("Write a comment first.")
+        else:
+            with st.spinner("Classifying…"):
+                result = get_classifier().predict(text)
 
-        st.write("**Scores**")
-        for label in ("in_favour", "against", "neutral"):
-            score = result["scores"][label]
-            st.write(f"{label.replace('_', ' ').title()} — {score:.1%}")
-            st.progress(score)
+            RENDER[result["label"]](
+                f"{ICON[result['label']]} **{NAME[result['label']]}** — confidence {result['confidence']:.1%}"
+            )
+            st.caption(f"Detected language: `{result['language']}`")
 
-        with st.expander("Raw output"):
-            st.code(json.dumps(result, ensure_ascii=False, indent=2), language="json")
+            st.write("**Scores**")
+            for label in LABELS:
+                score = result["scores"][label]
+                st.write(f"{NAME[label]} — {score:.1%}")
+                st.progress(score)
 
-st.divider()
-st.caption(
-    "Model: `MoritzLaurer/mDeBERTa-v3-base-xnli-multilingual-nli-2mil7` · "
-    "zero-shot NLI, no stance training · accuracy on a small hand-labelled set ≈ 0.6–0.8."
-)
+with tab_csv:
+    uploaded = st.file_uploader("Upload a CSV file", type=["csv"])
+    if uploaded is not None:
+        try:
+            df = read_csv(uploaded.getvalue())
+        except Exception as exc:
+            st.error(str(exc))
+            df = None
+
+        if df is not None and len(df.columns):
+            default = next(
+                (i for i, c in enumerate(df.columns) if str(c).lower() in ("text", "comment")), 0
+            )
+            column = st.selectbox("Column containing the comment", list(df.columns), index=default)
+            st.caption(f"{len(df)} rows · {df[column].notna().sum()} non-empty comments")
+
+            if st.button("Classify file", type="primary", use_container_width=True, key="classify_csv"):
+                texts = df[column].fillna("").astype(str).tolist()
+                if not any(t.strip() for t in texts):
+                    st.warning("That column is empty.")
+                else:
+                    results = classify_many(texts)
+                    st.subheader("Summary")
+                    show_summary(results)
+
+                    st.subheader("Per comment")
+                    table = pd.DataFrame(
+                        [
+                            {
+                                "comment": r["text"],
+                                "language": r["language"],
+                                "label": r["label"],
+                                "confidence": round(r["confidence"], 3),
+                            }
+                            for r in results
+                        ]
+                    )
+                    st.dataframe(table, use_container_width=True, hide_index=True)
