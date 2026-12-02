@@ -1,0 +1,60 @@
+# Climate-change stance detection (Hindi / Bengali)
+
+Classifies a comment written in **Hindi** or **Bengali** as **in favour**,
+**against**, or **neutral** about climate change.
+
+```
+input  : "জলবায়ু পরিবর্তন শুধু একটা গুজব, বিজ্ঞানীরা টাকার জন্য মিথ্যা বলছে।"
+output : against   (confidence 0.67)
+```
+
+## Model
+
+[`MoritzLaurer/mDeBERTa-v3-base-xnli-multilingual-nli-2mil7`](https://huggingface.co/MoritzLaurer/mDeBERTa-v3-base-xnli-multilingual-nli-2mil7)
+(~550 MB, MIT). mDeBERTa-v3 is pre-trained on 100 languages, then fine-tuned
+for natural-language inference on data that explicitly includes `hi` and `bn`.
+
+Stance is obtained **zero-shot**: the comment is tested against three
+hypotheses ("this comment is in favour of / against / neutral about climate
+action"). No task-specific training is required.
+
+## Install
+
+```powershell
+python -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+`torch<2.7` and `transformers<5` are pinned on purpose: newer torch Windows
+wheels need `VCRUNTIME140_THREADS.dll` (VC++ redist 14.40+) and newer
+transformers refuse torch < 2.6.
+
+The model downloads automatically on first run into `./models` (~550 MB).
+
+## CLI
+
+```powershell
+.venv\Scripts\python.exe main.py "जलवायु परिवर्तन एक संकट है"
+.venv\Scripts\python.exe main.py --file comments.txt --pretty
+```
+
+## Streamlit app
+
+```powershell
+.venv\Scripts\streamlit.exe run app.py
+```
+
+## Python
+
+```python
+from main import StanceClassifier
+
+clf = StanceClassifier()
+print(clf.predict("জলবায়ু পরিবর্তন একটি বাস্তব সংকট"))
+```
+
+## Accuracy
+
+Zero-shot, not fine-tuned. On a small hand-labelled set it scored ~0.83; on
+12 unseen comments ~0.6. Good for triage, not for high-stakes decisions.
+Romanised Hinglish/Banglish works worse than native script.
