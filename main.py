@@ -42,11 +42,18 @@ LABELS = ("in_favour", "against", "neutral")
 # One hypothesis per class is not enough. "Against" in particular covers two
 # very different stances:
 #   - denial          ("it's a natural cycle, not our fault")
-#   - cost opposition ("green policy is too expensive / costs jobs")
+#   - cost opposition ("green policy is too expensive / costs jobs / hurts growth")
 # A comment can also be "in favour" by demanding regulation of polluters rather
-# than by praising climate policy, and that phrasing looks superficially like
-# criticism of industry. So each class is described by several *facets*, and a
-# comment's score for a class is the mean of its two best-matching facets.
+# than by praising climate policy. So each class is described by several
+# *facets*, and a comment's score for a class is the mean of its two
+# best-matching facets.
+#
+# The facets below were filtered by measured separation, not intuition. Facets
+# like "The comment criticises climate policies" scored 0.71 on *in-favour*
+# comments and "Environmental regulations burden businesses" fired at 0.98 on
+# "the government should cut emissions" — both were dropped as noise. The cost
+# facets below score ~0.01 on favour comments and 0.2-0.5 on against ones, and
+# "Climate change is natural" is the only reliable catch for denial.
 #
 # Facets are in English on purpose: the model's NLI training data is mostly
 # English, and English hypotheses measurably beat Hindi/Bengali ones.
@@ -68,9 +75,11 @@ HYPOTHESES = {
         "The comment opposes climate action.",
         "Climate action is unnecessary or harmful.",
         "Climate change is not a serious problem or not caused by humans.",
-        "The comment criticises climate policies.",
-        "Environmental regulations burden businesses and ordinary people.",
         "Climate change is natural.",
+        "Climate policies hurt economic growth.",
+        "Climate policies cost jobs.",
+        "Climate policies are too expensive.",
+        "Environmental laws hurt small businesses and farmers.",
     ],
 }
 
