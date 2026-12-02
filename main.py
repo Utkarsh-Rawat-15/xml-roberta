@@ -6,7 +6,7 @@ Classifies a comment as: in_favour | against | neutral
 Model: MoritzLaurer/mDeBERTa-v3-base-xnli-multilingual-nli-2mil7
   - mDeBERTa-v3 pre-trained on 100 languages (Hindi + Bengali included)
   - fine-tuned for NLI on data that explicitly covers 'hi' and 'bn'
-  - used zero-shot: does the comment entail "supports climate action"?
+  - used zero-shot, no training on your data
 
 Install once:
     python -m venv .venv
@@ -39,13 +39,45 @@ MODEL_DIR = Path(__file__).resolve().parent / "models"
 
 LABELS = ("in_favour", "against", "neutral")
 
-# The claim we test the comment against. English hypotheses work better than
-# Hindi/Bengali ones because the model's NLI data originated in English.
+# One hypothesis per class is not enough. "Against" in particular covers two
+# very different stances:
+#   - denial          ("it's a natural cycle, not our fault")
+#   - cost opposition ("green policy is too expensive / costs jobs")
+# A comment can also be "in favour" by demanding regulation of polluters rather
+# than by praising climate policy, and that phrasing looks superficially like
+# criticism of industry. So each class is described by several *facets*, and a
+# comment's score for a class is the mean of its two best-matching facets.
+#
+# Facets are in English on purpose: the model's NLI training data is mostly
+# English, and English hypotheses measurably beat Hindi/Bengali ones.
+#
+# Neutral is deliberately absent: it is the residual class, scored as
+# 1 - max(favour, against) and scaled by neutral_scale. Giving neutral its own
+# hypothesis ("this comment is neutral") makes it fire on almost everything,
+# because that claim is vague enough to be entailed by any on-topic comment.
 HYPOTHESES = {
-    "in_favour": "This comment is in favour of taking action on climate change.",
-    "against": "This comment is against taking action on climate change.",
-    "neutral": "This comment is neutral about climate change.",
+    "in_favour": [
+        "The comment supports climate action.",
+        "We must take strong action on climate change.",
+        "Climate change is a serious problem caused by human activity.",
+        "The comment praises climate policies.",
+        "The government should regulate polluting industries.",
+        "Climate change is caused by human activity.",
+    ],
+    "against": [
+        "The comment opposes climate action.",
+        "Climate action is unnecessary or harmful.",
+        "Climate change is not a serious problem or not caused by humans.",
+        "The comment criticises climate policies.",
+        "Environmental regulations burden businesses and ordinary people.",
+        "Climate change is natural.",
+    ],
 }
+
+# How many of a class's best facets to average. Two is a good compromise:
+# a plain max is noisy (one lucky facet decides the label), while averaging all
+# facets buries a single strong signal.
+FACETS_PER_CLASS = 2
 
 _DEVANAGARI = re.compile(r"[\u0900-\u097F]")
 _BENGALI = re.compile(r"[\u0980-\u09FF]")
@@ -68,7 +100,7 @@ class StanceClassifier:
         model_name: str = MODEL_NAME,
         cache_dir: str | Path | None = MODEL_DIR,
         device: str | None = None,
-        batch_size: int = 8,
+        batch_size: int = 16,
         neutral_scale: float = 0.3,
     ) -> None:
         self.batch_size = batch_size
@@ -104,6 +136,21 @@ class StanceClassifier:
                 chunks.append(self.model(**enc).logits.float().cpu())
         return torch.cat(chunks, dim=0) if chunks else torch.zeros((0, 3))
 
+    def _class_evidence(self, probs: torch.Tensor, text_count: int) -> tuple[torch.Tensor, torch.Tensor]:
+        """Collapse per-facet entailment probabilities into one score per class.
+
+        `probs` holds one row per (text, hypothesis) pair, ordered text-major and,
+        within each text, all favour facets followed by all against facets.
+        """
+        n_fav = len(HYPOTHESES["in_favour"])
+        n_aga = len(HYPOTHESES["against"])
+        k = FACETS_PER_CLASS
+
+        table = probs.reshape(text_count, n_fav + n_aga)
+        fav = table[:, :n_fav].topk(min(k, n_fav), dim=1).values.mean(dim=1)
+        aga = table[:, n_fav:].topk(min(k, n_aga), dim=1).values.mean(dim=1)
+        return fav, aga
+
     def predict(self, text: str) -> dict:
         return self.predict_many([text])[0]
 
@@ -112,16 +159,21 @@ class StanceClassifier:
         if not texts:
             return []
 
-        pairs = [(t, HYPOTHESES[lab]) for t in texts for lab in LABELS]
-        logits = self._forward(pairs).reshape(len(texts), len(LABELS), -1)
-        probs = torch.softmax(logits, dim=2)
+        pairs = [
+            (text, hypothesis)
+            for text in texts
+            for label in ("in_favour", "against")
+            for hypothesis in HYPOTHESES[label]
+        ]
+        logits = self._forward(pairs)
+        probs = torch.softmax(logits, dim=1)[:, self.ent_idx]
+        p_fav, p_aga = self._class_evidence(probs, len(texts))
 
         # Contrastive scoring: how strongly does the comment entail "in favour"
         # and "against"? Whatever is left over is neutral, down-weighted by
         # neutral_scale so that neutral only wins when there is almost no
-        # stance evidence at all (otherwise "against" is never predicted).
-        p_fav = probs[:, 0, self.ent_idx]
-        p_aga = probs[:, 1, self.ent_idx]
+        # stance evidence at all. Without the down-weighting, neutral wins by
+        # default and "against" is never predicted.
         p_neu = torch.clamp(1.0 - torch.maximum(p_fav, p_aga), min=0.0) * self.neutral_scale
 
         results = []
