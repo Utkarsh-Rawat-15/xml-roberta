@@ -56,6 +56,15 @@ LABELS = ("in_favour", "against", "neutral")
 # regulations burden businesses" fired at 0.98 on "the government should cut
 # emissions".
 #
+# Two denial facets were added after looking at the errors: most misses were
+# "against" comments that deny the science ("global warming is not real"),
+# which scored near zero on *both* classes and fell into neutral. Generic
+# denial claims ("climate change is a hoax", "there is no proof") made things
+# worse — they are too vague and fire on neutral news text — so only the
+# specific ones are kept. "Carbon taxes are a burden" covers the cost framing,
+# and "a real and serious threat" covers in-favour comments that state the
+# problem without naming a policy.
+#
 # Facets are in English on purpose: the model's NLI training data is mostly
 # English, and English hypotheses measurably beat Hindi/Bengali ones.
 #
@@ -65,10 +74,10 @@ LABELS = ("in_favour", "against", "neutral")
 # because that claim is vague enough to be entailed by any on-topic comment.
 HYPOTHESES = {
     "in_favour": [
-        "The comment supports climate action.",
         "We must take strong action on climate change.",
         "We should invest in renewable energy.",
         "The government should regulate polluting industries.",
+        "Climate change is a real and serious threat.",
     ],
     "against": [
         "Climate change is natural.",
@@ -76,15 +85,16 @@ HYPOTHESES = {
         "Climate policies cost jobs.",
         "Climate policies are too expensive.",
         "Environmental laws hurt small businesses and farmers.",
+        "Global warming is not real.",
+        "Carbon taxes are a burden on ordinary people.",
     ],
 }
 
-# How many of a class's best facets to average, per class. These were chosen by
-# sweeping every (favour, against) pair on 78 labelled comments, not guessed:
-# 3 and 2 scored 68/78, every other pair scored 66 or less. Averaging a plain
-# max is noisy (one lucky facet decides the label); averaging all facets buries
-# a single strong signal.
-FACETS_PER_CLASS = {"in_favour": 3, "against": 2}
+# How many of a class's best facets to average, per class. Chosen by sweeping
+# every (favour, against) pair on 78 labelled comments: 2 and 3 scored 75/78,
+# and the whole surrounding region scored 72-74. Plain max is noisy (one lucky
+# facet decides the label); averaging every facet buries a single strong signal.
+FACETS_PER_CLASS = {"in_favour": 2, "against": 3}
 
 _DEVANAGARI = re.compile(r"[\u0900-\u097F]")
 _BENGALI = re.compile(r"[\u0980-\u09FF]")
