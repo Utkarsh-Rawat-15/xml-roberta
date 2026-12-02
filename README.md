@@ -25,9 +25,11 @@ python -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-`torch<2.7` and `transformers<5` are pinned on purpose: newer torch Windows
-wheels need `VCRUNTIME140_THREADS.dll` (VC++ redist 14.40+) and newer
-transformers refuse torch < 2.6.
+Dependencies use platform markers. On Windows the pair is pinned to
+`torch<2.7` / `transformers<5` because newer torch wheels link against
+`VCRUNTIME140_THREADS.dll` (VC++ redist 14.40+) and transformers 5.x refuses
+torch < 2.6. On Linux (including Streamlit Community Cloud) current releases
+are used, since PyPI no longer serves torch < 2.9.
 
 The model downloads automatically on first run into `./models` (~550 MB).
 
