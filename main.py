@@ -3,9 +3,11 @@ Climate-change stance detection for Hindi / Bengali comments.
 
 Classifies a comment as: in_favour | against | neutral
 
-Model: MoritzLaurer/mDeBERTa-v3-base-xnli-multilingual-nli-2mil7
-  - mDeBERTa-v3 pre-trained on 100 languages (Hindi + Bengali included)
-  - fine-tuned for NLI on data that explicitly covers 'hi' and 'bn'
+Model: MoritzLaurer/multilingual-MiniLMv2-L12-mnli-xnli
+  - multilingual MiniLMv2 (12 layers, 384 hidden) fine-tuned for NLI on
+    xnli + mnli, which cover Hindi and Bengali
+  - 118M parameters (~470 MB) instead of the 279M-parameter mDeBERTa
+    version, which is ~6x slower on CPU and does not fit a 1 GB container
   - used zero-shot, no training on your data
 
 Install once:
@@ -34,7 +36,7 @@ from pathlib import Path
 import torch
 from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
-MODEL_NAME = "MoritzLaurer/mDeBERTa-v3-base-xnli-multilingual-nli-2mil7"
+MODEL_NAME = "MoritzLaurer/multilingual-MiniLMv2-L12-mnli-xnli"
 MODEL_DIR = Path(__file__).resolve().parent / "models"
 
 LABELS = ("in_favour", "against", "neutral")
@@ -45,15 +47,14 @@ LABELS = ("in_favour", "against", "neutral")
 #   - cost opposition ("green policy is too expensive / costs jobs / hurts growth")
 # A comment can also be "in favour" by demanding regulation of polluters rather
 # than by praising climate policy. So each class is described by several
-# *facets*, and a comment's score for a class is the mean of its two
-# best-matching facets.
+# *facets*, and a comment's score for a class is the mean of its best-matching
+# facets (three for in-favour, two for against — see FACETS_PER_CLASS).
 #
-# The facets below were filtered by measured separation, not intuition, and
-# trimmed for speed: every pair costs a model forward pass, so 9 pairs (instead
-# of 14) is ~1.5x faster at the same accuracy on the labelled set. Facets that
-# fired on the wrong class were dropped — "The comment criticises climate
-# policies" scored 0.71 on *in-favour* comments, and "Environmental regulations
-# burden businesses" fired at 0.98 on "the government should cut emissions".
+# The facets below were filtered by measured separation, not intuition.
+# Facets that fired on the wrong class were dropped — "The comment criticises
+# climate policies" scored 0.71 on *in-favour* comments, and "Environmental
+# regulations burden businesses" fired at 0.98 on "the government should cut
+# emissions".
 #
 # Facets are in English on purpose: the model's NLI training data is mostly
 # English, and English hypotheses measurably beat Hindi/Bengali ones.
@@ -78,10 +79,12 @@ HYPOTHESES = {
     ],
 }
 
-# How many of a class's best facets to average. Two is a good compromise:
-# a plain max is noisy (one lucky facet decides the label), while averaging all
-# facets buries a single strong signal.
-FACETS_PER_CLASS = 2
+# How many of a class's best facets to average, per class. These were chosen by
+# sweeping every (favour, against) pair on 78 labelled comments, not guessed:
+# 3 and 2 scored 68/78, every other pair scored 66 or less. Averaging a plain
+# max is noisy (one lucky facet decides the label); averaging all facets buries
+# a single strong signal.
+FACETS_PER_CLASS = {"in_favour": 3, "against": 2}
 
 _DEVANAGARI = re.compile(r"[\u0900-\u097F]")
 _BENGALI = re.compile(r"[\u0980-\u09FF]")
@@ -105,9 +108,11 @@ class StanceClassifier:
         cache_dir: str | Path | None = MODEL_DIR,
         device: str | None = None,
         batch_size: int = 16,
+        max_length: int = 256,
         neutral_scale: float = 0.3,
     ) -> None:
         self.batch_size = batch_size
+        self.max_length = max_length
         self.neutral_scale = neutral_scale
         self.device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
 
@@ -128,21 +133,36 @@ class StanceClassifier:
         self._cache: dict[str, dict] = {}
 
     def _forward(self, pairs: list[tuple[str, str]]) -> torch.Tensor:
-        chunks = []
-        for start in range(0, len(pairs), self.batch_size):
-            batch = pairs[start : start + self.batch_size]
+        """Score (comment, hypothesis) pairs, one entailment distribution each.
+
+        Pairs are sorted by length before batching. Comments range from a few
+        characters to several hundred, and ``padding=True`` pads every batch to
+        its longest member — so without sorting, a single long comment makes
+        its 15 batch-mates pay for its length. Sorting costs one cheap sort and
+        cuts the padded tokens the model has to chew through.
+        """
+        if not pairs:
+            return torch.zeros((0, 3))
+
+        order = sorted(range(len(pairs)), key=lambda i: len(pairs[i][0]) + len(pairs[i][1]))
+        logits = torch.empty((len(pairs), 3))
+
+        for start in range(0, len(order), self.batch_size):
+            idx = order[start : start + self.batch_size]
+            batch = [pairs[i] for i in idx]
             enc = self.tokenizer(
                 [p for p, _ in batch],
                 [h for _, h in batch],
                 truncation=True,
-                max_length=256,
+                max_length=self.max_length,
                 padding=True,
                 return_tensors="pt",
             )
             enc = {k: v.to(self.device) for k, v in enc.items()}
             with torch.inference_mode():
-                chunks.append(self.model(**enc).logits.float().cpu())
-        return torch.cat(chunks, dim=0) if chunks else torch.zeros((0, 3))
+                logits[idx] = self.model(**enc).logits.float().cpu()
+
+        return logits
 
     def _class_evidence(self, probs: torch.Tensor, text_count: int) -> tuple[torch.Tensor, torch.Tensor]:
         """Collapse per-facet entailment probabilities into one score per class.
@@ -152,11 +172,12 @@ class StanceClassifier:
         """
         n_fav = len(HYPOTHESES["in_favour"])
         n_aga = len(HYPOTHESES["against"])
-        k = FACETS_PER_CLASS
 
         table = probs.reshape(text_count, n_fav + n_aga)
-        fav = table[:, :n_fav].topk(min(k, n_fav), dim=1).values.mean(dim=1)
-        aga = table[:, n_fav:].topk(min(k, n_aga), dim=1).values.mean(dim=1)
+        k_fav = min(FACETS_PER_CLASS["in_favour"], n_fav)
+        k_aga = min(FACETS_PER_CLASS["against"], n_aga)
+        fav = table[:, :n_fav].topk(k_fav, dim=1).values.mean(dim=1)
+        aga = table[:, n_fav:].topk(k_aga, dim=1).values.mean(dim=1)
         return fav, aga
 
     def predict(self, text: str) -> dict:

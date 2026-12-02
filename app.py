@@ -29,7 +29,7 @@ EXAMPLES = {
 }
 
 
-@st.cache_resource(show_spinner="Loading the model (first run only)…")
+@st.cache_resource(show_spinner="Loading the model — first visit only, then it stays in memory…")
 def get_classifier() -> StanceClassifier:
     return StanceClassifier()
 
@@ -52,12 +52,13 @@ def decide(evidence: dict, scale: float) -> tuple[str, float, dict]:
 def classify_many(texts: list[str]) -> list[dict]:
     clf = get_classifier()
     results: list[dict] = []
-    chunk = 32
+    chunk = 64
     bar = st.progress(0.0, text="Classifying…")
     for start in range(0, len(texts), chunk):
         batch = texts[start : start + chunk]
         results.extend(clf.predict_many(batch))
-        bar.progress(min(1.0, (start + len(batch)) / len(texts)))
+        done = start + len(batch)
+        bar.progress(min(1.0, done / len(texts)), text=f"Classifying… {done}/{len(texts)}")
     bar.empty()
     return results
 
@@ -84,6 +85,11 @@ def show_summary(results: list[dict]) -> None:
 
 st.title("🌍 Climate-change stance")
 st.caption("Is this Hindi or Bengali comment **in favour**, **against**, or **neutral** about climate change?")
+
+# Load the model now, while the page is drawing, instead of on the first click.
+# st.cache_resource keeps it for the life of the process, so this is free after
+# the first run; the spinner above only appears on an actual cache miss.
+get_classifier()
 
 tab_single, tab_csv = st.tabs(["Single comment", "CSV file"])
 

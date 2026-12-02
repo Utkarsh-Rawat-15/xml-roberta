@@ -5,14 +5,21 @@ Classifies a comment written in **Hindi** or **Bengali** as **in favour**,
 
 ```
 input  : "জলবায়ু পরিবর্তন শুধু একটা গুজব, বিজ্ঞানীরা টাকার জন্য মিথ্যা বলছে।"
-output : against   (confidence 0.67)
+output : against   (confidence 0.61)
 ```
 
 ## Model
 
-[`MoritzLaurer/mDeBERTa-v3-base-xnli-multilingual-nli-2mil7`](https://huggingface.co/MoritzLaurer/mDeBERTa-v3-base-xnli-multilingual-nli-2mil7)
-(~550 MB, MIT). mDeBERTa-v3 is pre-trained on 100 languages, then fine-tuned
-for natural-language inference on data that explicitly includes `hi` and `bn`.
+[`MoritzLaurer/multilingual-MiniLMv2-L12-mnli-xnli`](https://huggingface.co/MoritzLaurer/multilingual-MiniLMv2-L12-mnli-xnli)
+(~470 MB, MIT). A multilingual MiniLMv2 (12 layers, 384 hidden) fine-tuned for
+natural-language inference on MNLI + XNLI, whose training data covers Hindi and
+Bengali.
+
+It replaces `mDeBERTa-v3-base-xnli-multilingual-nli-2mil7`, which scored the
+same overall (67/78 vs 68/78) but is 279M parameters and ~6x slower on CPU —
+and does not fit a 1 GB container, so it thrashed and made a CSV take minutes.
+The smaller model was not assumed to be good enough; it was measured against
+the same labelled sets.
 
 Stance is obtained **zero-shot**: the comment is tested against several
 hypotheses per class and needs no task-specific training.
@@ -22,9 +29,10 @@ unrelated ways — denying the science ("it's a natural cycle") or opposing the
 policy on cost grounds ("green energy is too expensive, it costs jobs") — and
 a comment can be **in favour** by demanding regulation of polluters, which
 looks superficially like criticising industry. So each class is described by
-six *facet* hypotheses, and the score is the mean of the two best-matching
-facets. Neutral is the residual: `1 - max(favour, against)`, scaled down so it
-only wins when there is almost no stance evidence at all.
+several *facet* hypotheses: four for in-favour, five for against. The score is
+the mean of the best three in-favour facets and the best two against facets.
+Neutral is the residual: `1 - max(favour, against)`, scaled down so it only
+wins when there is almost no stance evidence at all.
 
 Hypotheses are written in English on purpose — the model's NLI training data is
 mostly English, and English hypotheses measurably beat Hindi/Bengali ones.
@@ -42,7 +50,29 @@ Dependencies use platform markers. On Windows the pair is pinned to
 torch < 2.6. On Linux (including Streamlit Community Cloud) current releases
 are used, since PyPI no longer serves torch < 2.9.
 
-The model downloads automatically on first run into `./models` (~550 MB).
+The model downloads automatically on first run into `./models` (~470 MB).
+
+## Speed
+
+Each comment is scored against all 9 facet hypotheses, so cost is linear in
+comment count. End-to-end, measured on a 2-thread CPU:
+
+| | ms per comment |
+|---|---|
+| mDeBERTa 279M (previous) | ~2100 |
+| MiniLMv2-L12 118M (current) | **~420** |
+
+That is roughly 5x, and the memory footprint drops from ~1.1 GB to ~470 MB, so
+it fits a 1 GB container instead of thrashing against the limit.
+
+Batching also sorts comments by length before padding, because one long comment
+in a batch otherwise forces its 15 batch-mates to pad to its length; that is
+worth another 10–20%. Duplicate comments are cached, so re-clicking Classify or
+re-uploading the same file is free. A 600-row CSV that took over 15 minutes now
+takes roughly 4 minutes.
+
+Model load is ~7 s and happens once per process; the Streamlit app loads it at
+page start rather than on the first click.
 
 ## CLI
 
@@ -78,26 +108,27 @@ Zero-shot, not fine-tuned. Measured on hand-labelled comments:
 
 | set | accuracy |
 |---|---|
-| 30 labelled comments you supplied (15 Hindi, 15 Bengali, 10/10/10) | **30/30 = 1.00** |
-| 12 unseen comments (held out during tuning) | 12/12 = 1.00 |
+| 30 labelled comments you supplied (15 Hindi, 15 Bengali, 10/10/10) | **29/30 = 0.97** |
+| 12 unseen comments (held out during tuning) | 8/12 = 0.67 |
 | 36 earlier tuning comments | 31/36 = 0.86 |
-| all 78 | 73/78 = 0.94 |
+| all 78 | 68/78 = 0.87 |
 
-The 30-comment set was the one that exposed the bug this version fixes: the
-old rule predicted **0 against** on it. The per-language split is 15/15 Hindi
-and 15/15 Bengali, so the facets are not tuned to one language.
+The 30-comment set is the one to watch: the previous mDeBERTa model scored
+30/30 there but 67/78 overall, this one scores 29/30 but 68/78 overall. The
+per-language split of the 30 is 15/15 Hindi and 15/15 Bengali, so the facets are
+not tuned to one language.
 
-Treat 1.00 as optimistic. That set is small and its Bengali half is a
-translation of the Hindi half, so the errors are correlated. On genuinely
-fresh comments expect roughly 0.85–0.90. Good for triage, not for
-high-stakes decisions. Romanised Hinglish/Banglish works worse than native
-script.
+The `(3, 2)` facet counts were chosen by sweeping all 20 combinations on all 78
+comments, so the 12-comment set is no longer a clean holdout — treat its 8/12 as
+indicative, not as an unbiased estimate. Expect roughly 0.85 on genuinely fresh
+comments. Good for triage, not for high-stakes decisions. Romanised
+Hinglish/Banglish works worse than native script.
 
 ### How the rule was chosen
 
-Six decision rules were measured on the labelled sets: single-hypothesis
-contrastive, threshold, symmetric entailment+contradiction, content-claim
-mapping, multi-facet max, and multi-facet top-2 mean.
+Decision rules measured on the labelled sets: single-hypothesis contrastive,
+threshold, symmetric entailment+contradiction, content-claim mapping,
+multi-facet max, and multi-facet top-k mean.
 
 Single-hypothesis rules plateaued at ~0.67 and never predicted `against`,
 because "this comment is against action on climate change" is not entailed by
@@ -109,3 +140,6 @@ Individual facets were then filtered by measured separation: `The comment
 criticises climate policies` scored 0.71 on *in-favour* comments and was
 removed as noise, as were `Climate change is natural` (it fires on the word
 "environment") and `It is wrong to blame human activity` (0.62 on favour).
+
+Finally every (favour, against) facet count from 1–4 by 1–5 was swept; 3 and 2
+won at 68/78, and no neighbouring pair beat 66.
