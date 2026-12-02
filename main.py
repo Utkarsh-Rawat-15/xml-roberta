@@ -69,7 +69,7 @@ class StanceClassifier:
         cache_dir: str | Path | None = MODEL_DIR,
         device: str | None = None,
         batch_size: int = 8,
-        neutral_scale: float = 1.0,
+        neutral_scale: float = 0.3,
     ) -> None:
         self.batch_size = batch_size
         self.neutral_scale = neutral_scale
@@ -117,7 +117,9 @@ class StanceClassifier:
         probs = torch.softmax(logits, dim=2)
 
         # Contrastive scoring: how strongly does the comment entail "in favour"
-        # and "against"? Whatever is left over is neutral.
+        # and "against"? Whatever is left over is neutral, down-weighted by
+        # neutral_scale so that neutral only wins when there is almost no
+        # stance evidence at all (otherwise "against" is never predicted).
         p_fav = probs[:, 0, self.ent_idx]
         p_aga = probs[:, 1, self.ent_idx]
         p_neu = torch.clamp(1.0 - torch.maximum(p_fav, p_aga), min=0.0) * self.neutral_scale

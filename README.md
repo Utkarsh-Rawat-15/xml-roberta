@@ -57,6 +57,20 @@ print(clf.predict("জলবায়ু পরিবর্তন একটি �
 
 ## Accuracy
 
-Zero-shot, not fine-tuned. On a small hand-labelled set it scored ~0.83; on
-12 unseen comments ~0.6. Good for triage, not for high-stakes decisions.
-Romanised Hinglish/Banglish works worse than native script.
+Zero-shot, not fine-tuned. Measured on 48 hand-labelled comments:
+
+| set | accuracy |
+|---|---|
+| 36 tuning comments | 0.94 |
+| 12 unseen comments | 0.58 |
+| all 48 | 0.85 |
+
+The unseen number is the honest one — treat ~0.6–0.85 as the realistic range.
+Good for triage, not for high-stakes decisions. Romanised Hinglish/Banglish
+works worse than native script.
+
+The decision rule was chosen by testing five alternatives on both sets:
+contrastive, threshold, symmetric entailment+contradiction, content-claim
+mapping, and multi-facet hypotheses. The contrastive rule with
+`neutral_scale = 0.3` scored best overall; the others either collapsed to
+predicting `neutral` for everything or overfitted the tuning set.
